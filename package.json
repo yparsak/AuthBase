@@ -1,0 +1,30 @@
+{
+  "name": "authbase",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AuthBase: Node.js + Express + EJS application with account and authentication support.",
+  "main": "app/app.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node app/app.js",
+    "dev": "node --watch app/app.js",
+    "test": "node --test --test-concurrency=1 \"tests/**/*.test.js\"",
+    "db:reset": "node scripts/reset-db.js",
+    "user:set-password": "node scripts/set-password.js"
+  },
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "bootstrap": "^5.3.3",
+    "dotenv": "^16.4.5",
+    "ejs": "^3.1.10",
+    "express": "^5.1.0",
+    "express-session": "^1.18.1",
+    "mysql2": "^3.11.0",
+    "openid-client": "^6.1.0"
+  },
+  "devDependencies": {
+    "supertest": "^7.0.0"
+  }
+}

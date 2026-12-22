@@ -1,0 +1,5 @@
+node_modules/
+.env
+app/logs/*
+!app/logs/.gitkeep
+.DS_Store

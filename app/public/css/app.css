@@ -1,0 +1,5 @@
+/* Application styles. Bootstrap is loaded separately from /vendor/bootstrap. */
+
+main {
+  min-height: calc(100vh - 4rem);
+}

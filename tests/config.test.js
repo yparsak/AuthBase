@@ -1,0 +1,120 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadConfig } = require('../app/lib/config');
+
+const VALID_ENV = {
+  PORT: '3000',
+  DB_HOST: 'localhost',
+  DB_PORT: '3306',
+  DB_USER: 'app',
+  DB_PASSWORD: '',
+  DB_NAME: 'app',
+  SESSION_SECRET: 'x'.repeat(32),
+};
+
+test('loads a valid environment and applies defaults', () => {
+  const config = loadConfig(VALID_ENV);
+  assert.equal(config.port, 3000);
+  assert.equal(config.authProvider, 'local');
+  assert.equal(config.bcryptRounds, 12);
+  assert.equal(config.db.password, '');
+  assert.equal(config.session.cookieName, 'sid');
+  assert.equal(config.session.maxAgeMs, 8 * 60 * 60 * 1000);
+  assert.equal(config.trustProxy, false);
+  assert.ok(Object.isFrozen(config));
+});
+
+test('reports every problem in one error', () => {
+  assert.throws(() => loadConfig({}), (error) => {
+    for (const name of ['PORT', 'DB_HOST', 'DB_PORT', 'DB_USER', 'DB_PASSWORD', 'DB_NAME', 'SESSION_SECRET']) {
+      assert.match(error.message, new RegExp(name));
+    }
+    return true;
+  });
+});
+
+test('fails fast on an unknown AUTH_PROVIDER', () => {
+  assert.throws(() => loadConfig({ ...VALID_ENV, AUTH_PROVIDER: 'ldap' }), /AUTH_PROVIDER/);
+});
+
+test('rejects a short SESSION_SECRET', () => {
+  assert.throws(() => loadConfig({ ...VALID_ENV, SESSION_SECRET: 'short' }), /SESSION_SECRET/);
+});
+
+test('rejects non-numeric and out-of-range numbers', () => {
+  assert.throws(() => loadConfig({ ...VALID_ENV, PORT: 'abc' }), /PORT/);
+  assert.throws(() => loadConfig({ ...VALID_ENV, PORT: '70000' }), /PORT/);
+  assert.throws(() => loadConfig({ ...VALID_ENV, BCRYPT_ROUNDS: '2' }), /BCRYPT_ROUNDS/);
+});
+
+test('cookies are secure by default only in production, and COOKIE_SECURE overrides', () => {
+  assert.equal(loadConfig(VALID_ENV).session.cookieSecure, false);
+  assert.equal(loadConfig({ ...VALID_ENV, NODE_ENV: 'production' }).session.cookieSecure, true);
+  assert.equal(
+    loadConfig({ ...VALID_ENV, NODE_ENV: 'production', COOKIE_SECURE: 'false' }).session.cookieSecure,
+    false,
+  );
+  assert.throws(() => loadConfig({ ...VALID_ENV, COOKIE_SECURE: 'yes' }), /COOKIE_SECURE/);
+});
+
+const OKTA_ENV = {
+  AUTH_PROVIDER: 'okta',
+  OKTA_ISSUER_URL: 'https://example.okta.com/oauth2/default',
+  OKTA_CLIENT_ID: 'client-id',
+  OKTA_CLIENT_SECRET: 'client-secret',
+  OKTA_REDIRECT_URI: 'https://app.example.com/auth/callback',
+};
+
+test('okta: loads when every Okta variable is present', () => {
+  const config = loadConfig({ ...VALID_ENV, ...OKTA_ENV });
+  assert.equal(config.authProvider, 'okta');
+  assert.equal(config.okta.clientId, 'client-id');
+  assert.equal(config.okta.redirectUri, 'https://app.example.com/auth/callback');
+});
+
+test('okta: each missing variable is reported', () => {
+  for (const name of ['OKTA_ISSUER_URL', 'OKTA_CLIENT_ID', 'OKTA_CLIENT_SECRET', 'OKTA_REDIRECT_URI']) {
+    const env = { ...VALID_ENV, ...OKTA_ENV };
+    delete env[name];
+    assert.throws(() => loadConfig(env), new RegExp(name), `${name} should be required`);
+  }
+});
+
+test('okta: empty values count as missing', () => {
+  assert.throws(() => loadConfig({ ...VALID_ENV, ...OKTA_ENV, OKTA_CLIENT_SECRET: '' }), /OKTA_CLIENT_SECRET/);
+});
+
+test('okta: variables are not required, and config.okta is null, when AUTH_PROVIDER=local', () => {
+  const config = loadConfig(VALID_ENV);
+  assert.equal(config.okta, null);
+  assert.equal(loadConfig({ ...VALID_ENV, AUTH_PROVIDER: 'local' }).okta, null);
+});
+
+test('okta: issuer and redirect URIs must be valid https URLs', () => {
+  assert.throws(() => loadConfig({ ...VALID_ENV, ...OKTA_ENV, OKTA_ISSUER_URL: 'not a url' }), /OKTA_ISSUER_URL/);
+  assert.throws(
+    () => loadConfig({ ...VALID_ENV, ...OKTA_ENV, OKTA_ISSUER_URL: 'http://example.okta.com' }),
+    /OKTA_ISSUER_URL must use https/,
+  );
+  assert.throws(
+    () => loadConfig({ ...VALID_ENV, ...OKTA_ENV, OKTA_REDIRECT_URI: 'http://app.example.com/cb' }),
+    /OKTA_REDIRECT_URI must use https/,
+  );
+});
+
+test('okta: the redirect URI may use http only for localhost', () => {
+  assert.doesNotThrow(() =>
+    loadConfig({ ...VALID_ENV, ...OKTA_ENV, OKTA_REDIRECT_URI: 'http://localhost:3000/auth/callback' }),
+  );
+  assert.throws(
+    () => loadConfig({ ...VALID_ENV, ...OKTA_ENV, OKTA_ISSUER_URL: 'http://localhost:9000' }),
+    /OKTA_ISSUER_URL must use https/,
+  );
+});
+
+test('TRUST_PROXY accepts a hop count', () => {
+  assert.equal(loadConfig({ ...VALID_ENV, TRUST_PROXY: '1' }).trustProxy, 1);
+  assert.equal(loadConfig({ ...VALID_ENV, TRUST_PROXY: '' }).trustProxy, false);
+});

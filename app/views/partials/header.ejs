@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= title %></title>
+  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body class="bg-body-tertiary">
+  <nav class="navbar bg-body border-bottom">
+    <div class="container">
+      <a class="navbar-brand" href="/">AuthBase</a>
+      <% if (currentUser) { %>
+        <form method="post" action="/logout" class="d-flex align-items-center gap-3 mb-0">
+          <span class="navbar-text"><%= currentUser.username %></span>
+          <input type="hidden" name="_csrf" value="<%= csrfToken() %>">
+          <button type="submit" class="btn btn-outline-secondary btn-sm">Sign out</button>
+        </form>
+      <% } %>
+    </div>
+  </nav>

@@ -1,0 +1,32 @@
+-- Single schema source until the first release. CREATE statements only.
+-- Rebuild a database with: npm run db:reset -- --confirm  (see scripts/reset-db.js)
+
+CREATE TABLE users (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  -- Local accounts: 3-30 chars, enforced by app validation. Okta accounts: the
+  -- preferred_username claim (usually an email address), so the column is wider.
+  username      VARCHAR(255) NOT NULL,
+  -- NULL for accounts managed by an external provider (they have no local password).
+  password_hash VARCHAR(255) NULL,
+  auth_provider VARCHAR(20)  NOT NULL DEFAULT 'local',
+  -- The provider's stable user id (Okta `sub`). NULL for local accounts.
+  external_id   VARCHAR(255) NULL,
+  created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  -- Case-insensitive collation: "Alice" and "alice" are the same username.
+  UNIQUE KEY uq_users_username (username),
+  -- Multiple NULL external_id values (local accounts) are allowed by UNIQUE.
+  UNIQUE KEY uq_users_provider_external_id (auth_provider, external_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE sessions (
+  -- Session ids are case-sensitive; compare them byte for byte.
+  sid        VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  data       MEDIUMTEXT NOT NULL,
+  expires_at BIGINT UNSIGNED NOT NULL COMMENT 'Unix epoch, milliseconds',
+  user_id    BIGINT UNSIGNED NULL COMMENT 'Set once logged in; lets a password reset end that user''s sessions',
+  PRIMARY KEY (sid),
+  KEY idx_sessions_expires_at (expires_at),
+  KEY idx_sessions_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
