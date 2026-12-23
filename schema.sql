@@ -3,13 +3,13 @@
 
 CREATE TABLE users (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  -- Local accounts: 3-30 chars, enforced by app validation. Okta accounts: the
-  -- preferred_username claim (usually an email address), so the column is wider.
+  -- Local accounts: 3-30 chars, enforced by app validation. Okta and SAML
+  -- accounts: an email address or similar, so the column is wider.
   username      VARCHAR(255) NOT NULL,
   -- NULL for accounts managed by an external provider (they have no local password).
   password_hash VARCHAR(255) NULL,
   auth_provider VARCHAR(20)  NOT NULL DEFAULT 'local',
-  -- The provider's stable user id (Okta `sub`). NULL for local accounts.
+  -- The provider's stable user id (Okta `sub`, SAML NameID or id attribute). NULL for local accounts.
   external_id   VARCHAR(255) NULL,
   created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

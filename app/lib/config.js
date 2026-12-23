@@ -1,6 +1,6 @@
 'use strict';
 
-const AUTH_PROVIDERS = ['local', 'okta'];
+const AUTH_PROVIDERS = ['local', 'okta', 'saml'];
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1']);
 const MIN_SESSION_SECRET_LENGTH = 32;
 const MINUTE_MS = 60 * 1000;
@@ -77,6 +77,49 @@ function readOktaConfig(env, errors) {
   };
 }
 
+function readOptionalString(env, name) {
+  const raw = env[name];
+  return raw === undefined || raw.trim() === '' ? null : raw.trim();
+}
+
+const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+
+/**
+ * Accepts one or more PEM certificates (several allow a new IdP signing
+ * certificate to be added before the old one expires). A literal "\n" is
+ * turned into a newline so a certificate fits on one .env line.
+ */
+function readCertificates(env, name, errors) {
+  const raw = readString(env, name, {}, errors);
+  if (raw === undefined) return undefined;
+
+  const text = raw.replace(/\\n/g, '\n');
+  const pemBlocks = text.match(PEM_CERTIFICATE);
+  if (pemBlocks) return pemBlocks;
+
+  // Bare base64, as some IdPs export it.
+  if (/^[A-Za-z0-9+/=\s]+$/.test(text)) return [text.replace(/\s+/g, '')];
+
+  errors.push(`${name} must contain a PEM certificate`);
+  return undefined;
+}
+
+/** SAML settings are required, and only read, when AUTH_PROVIDER=saml. */
+function readSamlConfig(env, errors) {
+  const spPrivateKey = readOptionalString(env, 'SAML_SP_PRIVATE_KEY');
+  return {
+    entryPoint: readUrl(env, 'SAML_ENTRY_POINT', {}, errors),
+    issuer: readString(env, 'SAML_ISSUER', {}, errors),
+    callbackUrl: readUrl(env, 'SAML_CALLBACK_URL', { allowLoopbackHttp: true }, errors),
+    idpCerts: readCertificates(env, 'SAML_IDP_CERT', errors),
+    idpIssuer: readOptionalString(env, 'SAML_IDP_ISSUER'),
+    idAttribute: readOptionalString(env, 'SAML_ID_ATTRIBUTE'),
+    usernameAttribute: readOptionalString(env, 'SAML_USERNAME_ATTRIBUTE'),
+    nameIdFormat: readOptionalString(env, 'SAML_NAME_ID_FORMAT'),
+    spPrivateKey: spPrivateKey === null ? null : spPrivateKey.replace(/\\n/g, '\n'),
+  };
+}
+
 /**
  * Builds a validated, frozen config object from an environment map.
  * Throws one error listing every problem so a bad .env is fixed in one pass.
@@ -104,6 +147,7 @@ function loadConfig(env = process.env) {
     trustProxy: readTrustProxy(env.TRUST_PROXY),
     authProvider,
     okta: authProvider === 'okta' ? readOktaConfig(env, errors) : null,
+    saml: authProvider === 'saml' ? readSamlConfig(env, errors) : null,
     bcryptRounds: readInteger(env, 'BCRYPT_ROUNDS', { defaultValue: 12, min: 4, max: 31 }, errors),
     db: {
       host: readString(env, 'DB_HOST', {}, errors),

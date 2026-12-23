@@ -31,18 +31,28 @@ function tokensMatch(expected, provided) {
  * Templates call `csrfToken()`. The token (and so the session) is created only
  * when a page actually renders a form.
  */
-function csrfProtection(req, res, next) {
-  res.locals.csrfToken = () => getToken(req);
+function createCsrfProtection({ exemptPostPaths = [] } = {}) {
+  const exempt = new Set(exemptPostPaths);
 
-  if (SAFE_METHODS.has(req.method)) return next();
+  return function csrfProtection(req, res, next) {
+    res.locals.csrfToken = () => getToken(req);
 
-  const provided = (req.body && req.body._csrf) || req.get('x-csrf-token');
-  if (tokensMatch(req.session[SESSION_KEY], provided)) return next();
+    if (SAFE_METHODS.has(req.method)) return next();
 
-  const error = new Error('Invalid CSRF token');
-  error.code = 'EBADCSRFTOKEN';
-  error.status = 403;
-  return next(error);
+    // Only for endpoints another site must POST to (the SAML assertion consumer
+    // service). Exact, case-sensitive match: any other spelling is still checked.
+    if (req.method === 'POST' && exempt.has(req.path)) return next();
+
+    const provided = (req.body && req.body._csrf) || req.get('x-csrf-token');
+    if (tokensMatch(req.session[SESSION_KEY], provided)) return next();
+
+    const error = new Error('Invalid CSRF token');
+    error.code = 'EBADCSRFTOKEN';
+    error.status = 403;
+    return next(error);
+  };
 }
 
-module.exports = { csrfProtection, SESSION_KEY };
+const csrfProtection = createCsrfProtection();
+
+module.exports = { csrfProtection, createCsrfProtection, SESSION_KEY };

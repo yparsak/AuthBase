@@ -15,6 +15,7 @@
     "user:set-password": "node scripts/set-password.js"
   },
   "dependencies": {
+    "@node-saml/node-saml": "^5.0.0",
     "bcrypt": "^6.0.0",
     "bootstrap": "^5.3.3",
     "dotenv": "^16.4.5",

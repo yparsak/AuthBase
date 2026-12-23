@@ -8,7 +8,7 @@ const session = require('express-session');
 const { loadConfig } = require('./lib/config');
 const { createDb } = require('./lib/db');
 const logger = require('./lib/logger');
-const { csrfProtection } = require('./lib/csrf');
+const { createCsrfProtection } = require('./lib/csrf');
 const { MariaDbSessionStore } = require('./lib/sessionStore');
 const { createUserRepository } = require('./lib/userRepository');
 const { createAuthProvider } = require('./lib/auth');
@@ -76,7 +76,24 @@ function createApp(config, { db, authDependencies = {} }) {
   app.use(setSecurityHeaders);
   app.use('/vendor/bootstrap', express.static(BOOTSTRAP_DIST));
   app.use(express.static(path.join(__dirname, 'public')));
-  app.use(express.urlencoded({ extended: false, limit: '10kb' }));
+
+  // Created before the body parser and CSRF middleware: a provider may declare
+  // POST endpoints that another site submits to (the SAML ACS).
+  const authProvider = createAuthProvider(config, {
+    users: createUserRepository(db),
+    ...authDependencies,
+  });
+  const externalPostPaths = new Set(authProvider.externalPostPaths || []);
+
+  const formParser = express.urlencoded({ extended: false, limit: '10kb' });
+  const externalFormParser = express.urlencoded({
+    extended: false,
+    limit: authProvider.externalPostBodyLimit || '10kb',
+  });
+  app.use((req, res, next) => {
+    const isExternalPost = req.method === 'POST' && externalPostPaths.has(req.path);
+    return (isExternalPost ? externalFormParser : formParser)(req, res, next);
+  });
 
   const sessionStore = new MariaDbSessionStore(db, { defaultMaxAgeMs: config.session.maxAgeMs });
   app.use(
@@ -98,14 +115,10 @@ function createApp(config, { db, authDependencies = {} }) {
     res.locals.currentUser = req.session.user || null;
     next();
   });
-  app.use(csrfProtection);
+  app.use(createCsrfProtection({ exemptPostPaths: [...externalPostPaths] }));
 
   app.use(createIndexRouter());
 
-  const authProvider = createAuthProvider(config, {
-    users: createUserRepository(db),
-    ...authDependencies,
-  });
   const authRouter = express.Router();
   authProvider.registerRoutes(authRouter);
   app.use(authRouter);

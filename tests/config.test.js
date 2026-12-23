@@ -114,6 +114,92 @@ test('okta: the redirect URI may use http only for localhost', () => {
   );
 });
 
+const CERT_A = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----';
+const CERT_B = '-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----';
+const SAML_ENV = {
+  AUTH_PROVIDER: 'saml',
+  SAML_ENTRY_POINT: 'https://idp.example.com/sso',
+  SAML_ISSUER: 'https://app.example.com/saml',
+  SAML_CALLBACK_URL: 'https://app.example.com/auth/saml/callback',
+  SAML_IDP_CERT: CERT_A,
+};
+
+test('saml: loads when every required variable is present; optional ones default to null', () => {
+  const config = loadConfig({ ...VALID_ENV, ...SAML_ENV });
+  assert.equal(config.authProvider, 'saml');
+  assert.equal(config.okta, null);
+  assert.equal(config.saml.entryPoint, 'https://idp.example.com/sso');
+  assert.equal(config.saml.issuer, 'https://app.example.com/saml');
+  assert.deepEqual(config.saml.idpCerts, [CERT_A]);
+  for (const key of ['idpIssuer', 'idAttribute', 'usernameAttribute', 'nameIdFormat', 'spPrivateKey']) {
+    assert.equal(config.saml[key], null, key);
+  }
+});
+
+test('saml: each missing required variable is reported', () => {
+  for (const name of ['SAML_ENTRY_POINT', 'SAML_ISSUER', 'SAML_CALLBACK_URL', 'SAML_IDP_CERT']) {
+    const env = { ...VALID_ENV, ...SAML_ENV };
+    delete env[name];
+    assert.throws(() => loadConfig(env), new RegExp(name), `${name} should be required`);
+    assert.throws(() => loadConfig({ ...env, [name]: '' }), new RegExp(name), `${name} empty should be missing`);
+  }
+});
+
+test('saml: variables are not required, and config.saml is null, for other providers', () => {
+  assert.equal(loadConfig(VALID_ENV).saml, null);
+  assert.equal(loadConfig({ ...VALID_ENV, ...OKTA_ENV }).saml, null);
+});
+
+test('saml: entry point must be https; the callback URL may use http only for localhost', () => {
+  assert.throws(
+    () => loadConfig({ ...VALID_ENV, ...SAML_ENV, SAML_ENTRY_POINT: 'http://idp.example.com/sso' }),
+    /SAML_ENTRY_POINT must use https/,
+  );
+  assert.throws(
+    () => loadConfig({ ...VALID_ENV, ...SAML_ENV, SAML_CALLBACK_URL: 'http://app.example.com/cb' }),
+    /SAML_CALLBACK_URL must use https/,
+  );
+  assert.doesNotThrow(() =>
+    loadConfig({ ...VALID_ENV, ...SAML_ENV, SAML_CALLBACK_URL: 'http://localhost:3000/auth/saml/callback' }),
+  );
+});
+
+test('saml: several certificates may be listed, and \\n works on one .env line', () => {
+  assert.deepEqual(
+    loadConfig({ ...VALID_ENV, ...SAML_ENV, SAML_IDP_CERT: `${CERT_A}\n${CERT_B}` }).saml.idpCerts,
+    [CERT_A, CERT_B],
+  );
+  assert.deepEqual(
+    loadConfig({ ...VALID_ENV, ...SAML_ENV, SAML_IDP_CERT: CERT_A.replace(/\n/g, '\\n') }).saml.idpCerts,
+    [CERT_A],
+  );
+});
+
+test('saml: a bare base64 certificate is accepted, garbage is not', () => {
+  assert.deepEqual(
+    loadConfig({ ...VALID_ENV, ...SAML_ENV, SAML_IDP_CERT: 'MIIB abc+/=' }).saml.idpCerts,
+    ['MIIBabc+/='],
+  );
+  assert.throws(() => loadConfig({ ...VALID_ENV, ...SAML_ENV, SAML_IDP_CERT: 'not a cert!' }), /SAML_IDP_CERT/);
+});
+
+test('saml: optional settings are read when present', () => {
+  const config = loadConfig({
+    ...VALID_ENV,
+    ...SAML_ENV,
+    SAML_IDP_ISSUER: 'https://idp.example.com/entity',
+    SAML_ID_ATTRIBUTE: 'employeeId',
+    SAML_USERNAME_ATTRIBUTE: 'email',
+    SAML_NAME_ID_FORMAT: 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent',
+    SAML_SP_PRIVATE_KEY: 'line1\\nline2',
+  });
+  assert.equal(config.saml.idpIssuer, 'https://idp.example.com/entity');
+  assert.equal(config.saml.idAttribute, 'employeeId');
+  assert.equal(config.saml.usernameAttribute, 'email');
+  assert.equal(config.saml.nameIdFormat, 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent');
+  assert.equal(config.saml.spPrivateKey, 'line1\nline2');
+});
+
 test('TRUST_PROXY accepts a hop count', () => {
   assert.equal(loadConfig({ ...VALID_ENV, TRUST_PROXY: '1' }).trustProxy, 1);
   assert.equal(loadConfig({ ...VALID_ENV, TRUST_PROXY: '' }).trustProxy, false);

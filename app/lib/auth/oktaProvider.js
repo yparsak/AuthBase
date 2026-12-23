@@ -5,25 +5,10 @@ const { createRateLimiter } = require('../rateLimiter');
 const { createOidcClient } = require('./oidcClient');
 const { requireAuth, redirectIfAuthenticated } = require('./guards');
 const { loginUser, logoutUser, saveSession } = require('./sessionLifecycle');
+const { createExternalAccountResolver, SignInError } = require('./externalAccounts');
 
 const PROVIDER_NAME = 'okta';
-const DUPLICATE_ENTRY_CODE = 'ER_DUP_ENTRY';
-const MAX_USERNAME_LENGTH = 255;
 const SIGN_IN_FAILED_MESSAGE = 'Sign-in failed. Please try again.';
-
-/** A failure with a message that is safe to show the user. */
-class SignInError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-function firstUsableString(candidates) {
-  return candidates.find(
-    (value) => typeof value === 'string' && value !== '' && value.length <= MAX_USERNAME_LENGTH,
-  );
-}
 
 /**
  * authProvider implementation for Okta using OpenID Connect (authorization
@@ -51,28 +36,14 @@ function createOktaProvider(config, { users, oidcClient = createOidcClient(confi
     return url.href;
   }
 
-  // Accounts are matched on Okta's stable `sub`, never on username: linking by
-  // a mutable, user-influenced name could hand one person another's account.
-  async function findOrCreateUser(claims) {
-    const existing = await users.findByExternalId(PROVIDER_NAME, claims.sub);
-    if (existing) return existing;
+  const accounts = createExternalAccountResolver(users, PROVIDER_NAME);
 
-    const username = firstUsableString([claims.preferred_username, claims.email, claims.sub]);
-    try {
-      return await users.createExternal({
-        authProvider: PROVIDER_NAME,
-        externalId: claims.sub,
-        username: username || claims.sub,
-      });
-    } catch (error) {
-      if (error.code !== DUPLICATE_ENTRY_CODE) throw error;
-
-      // Two first logins raced and the other one won: use its row.
-      const createdMeanwhile = await users.findByExternalId(PROVIDER_NAME, claims.sub);
-      if (createdMeanwhile) return createdMeanwhile;
-
-      throw new SignInError(409, 'An account with this username already exists. Contact an administrator.');
-    }
+  // Matched on Okta's stable `sub`, never on username (see externalAccounts.js).
+  function findOrCreateUser(claims) {
+    return accounts.findOrCreate({
+      externalId: claims.sub,
+      usernameCandidates: [claims.preferred_username, claims.email, claims.sub],
+    });
   }
 
   async function authenticate(req) {
