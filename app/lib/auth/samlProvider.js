@@ -7,9 +7,10 @@ const { createSamlClient } = require('./samlClient');
 const { createHandoffStore } = require('./handoffStore');
 const { createExternalAccountResolver, SignInError, MAX_USERNAME_LENGTH } = require('./externalAccounts');
 const { requireAuth, redirectIfAuthenticated } = require('./guards');
-const { loginUser, logoutUser, saveSession } = require('./sessionLifecycle');
+const { loginUser, logoutUser, saveSession, markReauthenticated } = require('./sessionLifecycle');
 
 const PROVIDER_NAME = 'saml';
+const REAUTH_PURPOSE = 'pin-reset';
 const COMPLETE_PATH = '/auth/saml/complete';
 const METADATA_PATH = '/auth/saml/metadata';
 const RELAY_STATE_PATTERN = /^[0-9a-f]{64}$/;
@@ -122,7 +123,19 @@ function createSamlProvider(
     return res.redirect(303, COMPLETE_PATH);
   }
 
+  // Re-authentication for a PIN reset: a new sign-in with ForceAuthn, so the IdP
+  // must ask for credentials again. Same RelayState handoff as a login.
+  async function startReauth(req, res) {
+    const relayState = crypto.randomBytes(32).toString('hex');
+    const url = await samlClient.createAuthorizationUrl(relayState, { forceAuthn: true });
+    req.session.saml = { relayState, purpose: REAUTH_PURPOSE };
+    await saveSession(req);
+    return res.redirect(url);
+  }
+
   async function handleComplete(req, res) {
+    const isReauth = Boolean(req.session.saml && req.session.saml.purpose === REAUTH_PURPOSE);
+
     let user;
     try {
       user = await authenticate(req);
@@ -131,6 +144,16 @@ function createSamlProvider(
       throw error;
     }
     if (!user) return renderFailure(res, 401, SIGN_IN_FAILED_MESSAGE);
+
+    if (isReauth) {
+      // The session stays as it is. The sign-in only counts if it is the same person.
+      if (!req.session.user || req.session.user.id !== user.id) {
+        logger.warn('SAML re-authentication for a different user refused', { userId: user.id });
+        return renderFailure(res, 403, SIGN_IN_FAILED_MESSAGE);
+      }
+      await markReauthenticated(req);
+      return res.redirect('/pin/reset');
+    }
 
     await loginUser(req, user);
     logger.info('Login succeeded', { userId: user.id, provider: PROVIDER_NAME });
@@ -163,6 +186,7 @@ function createSamlProvider(
   return {
     authenticate,
     registerRoutes,
+    reauth: { mode: 'redirect', start: startReauth },
     // Cross-site POST endpoints: no CSRF token (the IdP cannot have one) and a larger body limit.
     externalPostPaths: [acsPath],
     externalPostBodyLimit: ACS_BODY_LIMIT,

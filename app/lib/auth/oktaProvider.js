@@ -4,10 +4,13 @@ const logger = require('../logger');
 const { createRateLimiter } = require('../rateLimiter');
 const { createOidcClient } = require('./oidcClient');
 const { requireAuth, redirectIfAuthenticated } = require('./guards');
-const { loginUser, logoutUser, saveSession } = require('./sessionLifecycle');
+const { loginUser, logoutUser, saveSession, markReauthenticated } = require('./sessionLifecycle');
 const { createExternalAccountResolver, SignInError } = require('./externalAccounts');
 
 const PROVIDER_NAME = 'okta';
+const REAUTH_PURPOSE = 'pin-reset';
+// The ID token's auth_time must be this recent (the request also asks for max_age=0).
+const REAUTH_MAX_AGE_SECONDS = 120;
 const SIGN_IN_FAILED_MESSAGE = 'Sign-in failed. Please try again.';
 
 /**
@@ -90,7 +93,24 @@ function createOktaProvider(config, { users, oidcClient = createOidcClient(confi
     return res.redirect(authorization.url);
   }
 
+  // Re-authentication for a PIN reset: a new Okta sign-in that must show a fresh
+  // login (prompt=login, max_age=0). Same state/nonce/PKCE checks as a login.
+  async function startReauth(req, res) {
+    const authorization = await oidcClient.createAuthorizationRequest({ forceLogin: true });
+    req.session.oidc = {
+      state: authorization.state,
+      nonce: authorization.nonce,
+      codeVerifier: authorization.codeVerifier,
+      purpose: REAUTH_PURPOSE,
+      maxAgeSeconds: REAUTH_MAX_AGE_SECONDS,
+    };
+    await saveSession(req);
+    return res.redirect(authorization.url);
+  }
+
   async function handleCallback(req, res) {
+    const isReauth = Boolean(req.session.oidc && req.session.oidc.purpose === REAUTH_PURPOSE);
+
     let user;
     try {
       user = await authenticate(req);
@@ -99,6 +119,16 @@ function createOktaProvider(config, { users, oidcClient = createOidcClient(confi
       throw error;
     }
     if (!user) return renderFailure(res, 401, SIGN_IN_FAILED_MESSAGE);
+
+    if (isReauth) {
+      // The session stays as it is. The sign-in only counts if it is the same person.
+      if (!req.session.user || req.session.user.id !== user.id) {
+        logger.warn('Okta re-authentication for a different user refused', { userId: user.id });
+        return renderFailure(res, 403, SIGN_IN_FAILED_MESSAGE);
+      }
+      await markReauthenticated(req);
+      return res.redirect('/pin/reset');
+    }
 
     await loginUser(req, user);
     logger.info('Login succeeded', { userId: user.id, provider: PROVIDER_NAME });
@@ -122,7 +152,7 @@ function createOktaProvider(config, { users, oidcClient = createOidcClient(confi
     });
   }
 
-  return { authenticate, registerRoutes };
+  return { authenticate, registerRoutes, reauth: { mode: 'redirect', start: startReauth } };
 }
 
 module.exports = { createOktaProvider };

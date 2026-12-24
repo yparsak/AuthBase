@@ -11,7 +11,14 @@ CREATE TABLE users (
   auth_provider VARCHAR(20)  NOT NULL DEFAULT 'local',
   -- The provider's stable user id (Okta `sub`, SAML NameID or id attribute). NULL for local accounts.
   external_id   VARCHAR(255) NULL,
-  created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  -- PIN (Phase 4, used only when PIN_ENABLED=true). NULL pin_hash means the user is
+  -- still on the default PIN, so enabling PINs later needs no backfill.
+  pin_hash            VARCHAR(255) NULL,
+  pin_changed_at      TIMESTAMP NULL,
+  pin_failed_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  -- Set when pin_failed_attempts reaches PIN_MAX_ATTEMPTS; cleared by a PIN reset.
+  pin_locked_at       TIMESTAMP NULL,
+  created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   -- Case-insensitive collation: "Alice" and "alice" are the same username.

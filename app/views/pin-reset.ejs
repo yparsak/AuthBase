@@ -1,0 +1,43 @@
+<%- include('partials/header') %>
+<main class="container py-5">
+  <div class="row justify-content-center">
+    <div class="col-12 col-sm-8 col-md-6 col-lg-4">
+      <h1 class="h3 mb-4">Reset PIN</h1>
+
+      <% if (errors.form) { %>
+        <div class="alert alert-danger" role="alert"><%= errors.form %></div>
+      <% } %>
+
+      <% if (reauthMode === 'redirect' && !isReauthenticated) { %>
+        <p>To reset your PIN you must sign in again. You will be sent to your sign-in provider and then back here.</p>
+        <a href="/pin/reset/reauth" class="btn btn-primary w-100">Sign in again</a>
+      <% } else { %>
+        <form method="post" action="/pin/reset" novalidate>
+          <input type="hidden" name="_csrf" value="<%= csrfToken() %>">
+          <% if (reauthMode === 'password') { %>
+            <div class="mb-3">
+              <label for="password" class="form-label">Account password</label>
+              <input type="password" class="form-control <%= errors.password ? 'is-invalid' : '' %>" id="password" name="password"
+                     autocomplete="current-password" required autofocus>
+              <% if (errors.password) { %><div class="invalid-feedback"><%= errors.password %></div><% } %>
+            </div>
+          <% } %>
+          <div class="mb-3">
+            <label for="newPin" class="form-label">New PIN (5 digits)</label>
+            <input type="password" class="form-control <%= errors.newPin ? 'is-invalid' : '' %>" id="newPin" name="newPin"
+                   inputmode="numeric" pattern="[0-9]{5}" maxlength="5" autocomplete="off" required>
+            <% if (errors.newPin) { %><div class="invalid-feedback"><%= errors.newPin %></div><% } %>
+          </div>
+          <div class="mb-3">
+            <label for="newPinConfirm" class="form-label">Confirm new PIN</label>
+            <input type="password" class="form-control <%= errors.newPinConfirm ? 'is-invalid' : '' %>" id="newPinConfirm" name="newPinConfirm"
+                   inputmode="numeric" pattern="[0-9]{5}" maxlength="5" autocomplete="off" required>
+            <% if (errors.newPinConfirm) { %><div class="invalid-feedback"><%= errors.newPinConfirm %></div><% } %>
+          </div>
+          <button type="submit" class="btn btn-primary w-100">Reset PIN</button>
+        </form>
+      <% } %>
+    </div>
+  </div>
+</main>
+<%- include('partials/footer') %>

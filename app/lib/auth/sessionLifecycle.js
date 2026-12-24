@@ -25,4 +25,34 @@ function logoutUser(req) {
   return callbackToPromise((done) => req.session.destroy(done));
 }
 
-module.exports = { loginUser, logoutUser, saveSession };
+// Re-authentication (PIN reset) is accepted for this long, once.
+const REAUTH_WINDOW_MS = 5 * 60 * 1000;
+
+/** Records that the signed-in user has just proved who they are again. */
+async function markReauthenticated(req) {
+  req.session.reauthAt = Date.now();
+  await saveSession(req);
+}
+
+/** Same check as consumeReauthentication, without using it up (to decide what a page shows). */
+function hasFreshReauthentication(req) {
+  const { reauthAt } = req.session;
+  return typeof reauthAt === 'number' && Date.now() - reauthAt <= REAUTH_WINDOW_MS;
+}
+
+/** True once per re-authentication, and only within the window. */
+function consumeReauthentication(req) {
+  const { reauthAt } = req.session;
+  delete req.session.reauthAt;
+  return typeof reauthAt === 'number' && Date.now() - reauthAt <= REAUTH_WINDOW_MS;
+}
+
+module.exports = {
+  loginUser,
+  logoutUser,
+  saveSession,
+  markReauthenticated,
+  hasFreshReauthentication,
+  consumeReauthentication,
+  REAUTH_WINDOW_MS,
+};

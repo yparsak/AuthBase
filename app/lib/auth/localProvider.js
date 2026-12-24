@@ -117,7 +117,19 @@ function createLocalProvider(config, { users }) {
     router.post('/logout', requireAuth, handleLogout);
   }
 
-  return { authenticate, registerRoutes };
+  // Re-authentication for sensitive actions (PIN reset): the signed-in user
+  // types their password again. Used by app/routes/pin.js.
+  async function verifyPassword(req) {
+    const password = req.body && req.body.password;
+    if (typeof password !== 'string' || password === '') return false;
+    if (Buffer.byteLength(password, 'utf8') > 72) return false;
+
+    const user = await users.findById(req.session.user.id);
+    if (!user || !user.password_hash) return false;
+    return bcrypt.compare(password, user.password_hash);
+  }
+
+  return { authenticate, registerRoutes, reauth: { mode: 'password', verify: verifyPassword } };
 }
 
 module.exports = { createLocalProvider };

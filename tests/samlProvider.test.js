@@ -48,8 +48,10 @@ function createFakeSamlClient() {
     validations: [],
     rejectWith: null,
     assertion: { nameId: 'persistent-id-1', attributes: { email: 'jane@example.com' } },
-    async createAuthorizationUrl(relayState) {
+    urlOptions: [],
+    async createAuthorizationUrl(relayState, options) {
       this.urlRequests.push(relayState);
+      this.urlOptions.push(options);
       return `https://idp.example.com/sso?RelayState=${relayState}`;
     },
     async validateResponse(body) {
@@ -167,6 +169,80 @@ test('GET /login stores a random RelayState in the session and redirects to the 
   assert.match(req.session.saml.relayState, /^[0-9a-f]{64}$/);
   assert.deepEqual(samlClient.urlRequests, [req.session.saml.relayState]);
   assert.equal(res.redirectedTo, `https://idp.example.com/sso?RelayState=${req.session.saml.relayState}`);
+});
+
+// ---- re-authentication (PIN reset, Phase 4) --------------------------------
+
+const JANE = { id: 1, username: 'jane@example.com' };
+
+function addJane(ctx) {
+  ctx.users.rows.push({ id: 1, authProvider: 'saml', externalId: 'persistent-id-1', username: JANE.username });
+}
+
+/** Starts a re-authentication for a signed-in user and has the IdP answer for `relayState`. */
+async function reauthenticate(ctx, session = { user: JANE }) {
+  const req = createRequest({ session });
+  await ctx.provider.reauth.start(req, createResponse());
+  const relayState = req.session.saml.relayState;
+  await postAcs(ctx, { SAMLResponse: 'base64xml', RelayState: relayState });
+  const res = createResponse();
+  await ctx.handler('GET /auth/saml/complete')(req, res);
+  return { req, res };
+}
+
+test('re-authentication: asks the IdP to force a fresh login and keeps the session user', async () => {
+  const ctx = setup();
+  const req = createRequest({ session: { user: JANE } });
+  const res = createResponse();
+
+  await ctx.provider.reauth.start(req, res);
+
+  assert.deepEqual(ctx.samlClient.urlOptions.at(-1), { forceAuthn: true });
+  assert.match(req.session.saml.relayState, /^[0-9a-f]{64}$/);
+  assert.equal(req.session.saml.purpose, 'pin-reset');
+  assert.deepEqual(req.session.user, JANE);
+  assert.equal(ctx.provider.reauth.mode, 'redirect');
+  assert.ok(res.redirectedTo.startsWith('https://idp.example.com/sso'));
+});
+
+test('re-authentication: completing it records it, does not log in again, and returns to /pin/reset', async () => {
+  const ctx = setup();
+  addJane(ctx);
+  const { req, res } = await reauthenticate(ctx);
+
+  assert.equal(res.redirectedTo, '/pin/reset');
+  assert.equal(typeof req.session.reauthAt, 'number');
+  assert.deepEqual(req.session.user, JANE);
+  assert.equal(req.session.saml, undefined);
+});
+
+test('re-authentication: an assertion for a different person is refused', async () => {
+  const ctx = setup({ assertion: { nameId: 'someone-else', attributes: { email: 'mallory@example.com' } } });
+  addJane(ctx);
+  const { req, res } = await reauthenticate(ctx);
+
+  assert.equal(res.statusCode, 403);
+  assert.equal(req.session.reauthAt, undefined);
+  assert.deepEqual(req.session.user, JANE);
+});
+
+test('re-authentication: a rejected assertion records nothing', async () => {
+  const ctx = setup();
+  addJane(ctx);
+  ctx.samlClient.rejectWith = new Error('Invalid signature');
+  const { req, res } = await reauthenticate(ctx);
+
+  assert.equal(res.statusCode, 401);
+  assert.equal(req.session.reauthAt, undefined);
+});
+
+test('re-authentication: without a signed-in session the completion is refused', async () => {
+  const ctx = setup();
+  addJane(ctx);
+  const { req, res } = await reauthenticate(ctx, {});
+
+  assert.equal(res.statusCode, 403);
+  assert.equal(req.session.reauthAt, undefined);
 });
 
 test('each login gets a different RelayState', async () => {

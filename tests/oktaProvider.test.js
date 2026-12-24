@@ -45,8 +45,10 @@ function createFakeOidcClient(claims = { sub: 'okta-sub-1', preferred_username: 
     completionCalls: [],
     rejectWith: null,
     claims,
-    async createAuthorizationRequest() {
+    authorizationOptions: [],
+    async createAuthorizationRequest(options) {
       this.authorizationCalls += 1;
+      this.authorizationOptions.push(options);
       return { url: 'https://example.okta.com/authorize?x=1', state: 's1', nonce: 'n1', codeVerifier: 'v1' };
     },
     async completeAuthorization(callbackUrl, expected) {
@@ -111,7 +113,7 @@ function setup({ claims, users = createFakeUsers() } = {}) {
   });
   const handler = (key) => routes[key].at(-1);
 
-  return { config, oidcClient, users, routes, handler };
+  return { config, oidcClient, users, routes, handler, provider };
 }
 
 test('registers Okta routes only: no local login or registration', () => {
@@ -304,6 +306,87 @@ test('database errors other than duplicates propagate (they become a 500, not a 
 
   await assert.rejects(() => handler('GET /auth/callback')(req, createResponse()), /connection lost/);
   assert.equal(req.session.user, undefined);
+});
+
+// ---- re-authentication (PIN reset, Phase 4) --------------------------------
+
+const SIGNED_IN = { id: 1, username: 'jane@example.com' };
+
+async function signUpJane(ctx) {
+  const req = createRequest({ session: { oidc: { state: 's1', nonce: 'n1', codeVerifier: 'v1' } } });
+  await ctx.handler('GET /auth/callback')(req, createResponse());
+}
+
+test('re-authentication: asks Okta for a fresh login and keeps the session user', async () => {
+  const ctx = setup();
+  const req = createRequest({ session: { user: SIGNED_IN } });
+  const res = createResponse();
+
+  await ctx.provider.reauth.start(req, res);
+
+  assert.deepEqual(ctx.oidcClient.authorizationOptions.at(-1), { forceLogin: true });
+  assert.equal(res.redirectedTo, 'https://example.okta.com/authorize?x=1');
+  assert.equal(req.session.oidc.purpose, 'pin-reset');
+  assert.equal(req.session.oidc.maxAgeSeconds, 120);
+  assert.deepEqual(req.session.user, SIGNED_IN);
+  assert.equal(ctx.provider.reauth.mode, 'redirect');
+});
+
+test('re-authentication: the callback records it, does not log in again, and returns to /pin/reset', async () => {
+  const ctx = setup();
+  await signUpJane(ctx);
+  const req = createRequest({ session: { user: SIGNED_IN } });
+  await ctx.provider.reauth.start(req, createResponse());
+  const res = createResponse();
+
+  await ctx.handler('GET /auth/callback')(req, res);
+
+  assert.equal(res.redirectedTo, '/pin/reset');
+  assert.equal(typeof req.session.reauthAt, 'number');
+  assert.deepEqual(req.session.user, SIGNED_IN);
+  assert.equal(req.session.oidc, undefined);
+  assert.equal(ctx.oidcClient.completionCalls.at(-1).expected.maxAgeSeconds, 120);
+});
+
+test('re-authentication: a sign-in as a different Okta user is refused', async () => {
+  const ctx = setup({ claims: { sub: 'someone-else', preferred_username: 'mallory@example.com' } });
+  ctx.users.rows.push({ id: 1, authProvider: 'okta', externalId: 'okta-sub-1', username: SIGNED_IN.username });
+  const req = createRequest({ session: { user: SIGNED_IN } });
+  await ctx.provider.reauth.start(req, createResponse());
+  const res = createResponse();
+
+  await ctx.handler('GET /auth/callback')(req, res);
+
+  assert.equal(res.statusCode, 403);
+  assert.equal(req.session.reauthAt, undefined);
+  assert.deepEqual(req.session.user, SIGNED_IN);
+});
+
+test('re-authentication: without a signed-in session the callback is refused', async () => {
+  const ctx = setup();
+  await signUpJane(ctx);
+  const req = createRequest({
+    session: { oidc: { state: 's1', nonce: 'n1', codeVerifier: 'v1', purpose: 'pin-reset', maxAgeSeconds: 120 } },
+  });
+  const res = createResponse();
+
+  await ctx.handler('GET /auth/callback')(req, res);
+
+  assert.equal(res.statusCode, 403);
+  assert.equal(req.session.reauthAt, undefined);
+});
+
+test('re-authentication: a rejected Okta response (state, nonce, auth_time) records nothing', async () => {
+  const ctx = setup();
+  const req = createRequest({ session: { user: SIGNED_IN } });
+  await ctx.provider.reauth.start(req, createResponse());
+  ctx.oidcClient.rejectWith = new Error('auth_time too old');
+  const res = createResponse();
+
+  await ctx.handler('GET /auth/callback')(req, res);
+
+  assert.equal(res.statusCode, 401);
+  assert.equal(req.session.reauthAt, undefined);
 });
 
 test('logout destroys the session and goes to /signed-out, not /login', async () => {

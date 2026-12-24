@@ -200,6 +200,64 @@ test('saml: optional settings are read when present', () => {
   assert.equal(config.saml.spPrivateKey, 'line1\nline2');
 });
 
+const PIN_ENV = { PIN_ENABLED: 'true', PIN_PEPPER: 'p'.repeat(32) };
+
+test('pin: disabled by default, and no PIN variable is required or read', () => {
+  assert.deepEqual(loadConfig(VALID_ENV).pin, { enabled: false });
+  assert.deepEqual(loadConfig({ ...VALID_ENV, PIN_ENABLED: '' }).pin, { enabled: false });
+  assert.deepEqual(loadConfig({ ...VALID_ENV, PIN_ENABLED: 'false', PIN_DEFAULT: 'bad' }).pin, { enabled: false });
+});
+
+test('pin: enabled loads with defaults (00000, 90 days, 5 attempts)', () => {
+  const { pin } = loadConfig({ ...VALID_ENV, ...PIN_ENV });
+  assert.deepEqual(pin, {
+    enabled: true,
+    defaultPin: '00000',
+    pepper: 'p'.repeat(32),
+    expiryDays: 90,
+    maxAttempts: 5,
+  });
+});
+
+test('pin: settings are read when present, and 0 days means never expire', () => {
+  const { pin } = loadConfig({
+    ...VALID_ENV,
+    ...PIN_ENV,
+    PIN_DEFAULT: '24680',
+    PIN_EXPIRY_DAYS: '0',
+    PIN_MAX_ATTEMPTS: '3',
+  });
+  assert.equal(pin.defaultPin, '24680');
+  assert.equal(pin.expiryDays, 0);
+  assert.equal(pin.maxAttempts, 3);
+});
+
+test('pin: enabled needs a pepper of at least 32 characters', () => {
+  assert.throws(() => loadConfig({ ...VALID_ENV, PIN_ENABLED: 'true' }), /PIN_PEPPER is required/);
+  assert.throws(() => loadConfig({ ...VALID_ENV, PIN_ENABLED: 'true', PIN_PEPPER: '' }), /PIN_PEPPER/);
+  assert.throws(() => loadConfig({ ...VALID_ENV, PIN_ENABLED: 'true', PIN_PEPPER: 'short' }), /PIN_PEPPER must be at least/);
+});
+
+test('pin: rejects bad values when enabled', () => {
+  for (const [name, value] of [
+    ['PIN_DEFAULT', '1234'],
+    ['PIN_DEFAULT', '123456'],
+    ['PIN_DEFAULT', 'abcde'],
+    ['PIN_EXPIRY_DAYS', '-1'],
+    ['PIN_EXPIRY_DAYS', 'soon'],
+    ['PIN_MAX_ATTEMPTS', '0'],
+    ['PIN_MAX_ATTEMPTS', '1.5'],
+  ]) {
+    assert.throws(() => loadConfig({ ...VALID_ENV, ...PIN_ENV, [name]: value }), new RegExp(name), `${name}=${value}`);
+  }
+  assert.throws(() => loadConfig({ ...VALID_ENV, PIN_ENABLED: 'yes' }), /PIN_ENABLED/);
+});
+
+test('pin: works with every auth provider', () => {
+  assert.equal(loadConfig({ ...VALID_ENV, ...PIN_ENV, ...OKTA_ENV }).pin.enabled, true);
+  assert.equal(loadConfig({ ...VALID_ENV, ...PIN_ENV, ...SAML_ENV }).pin.enabled, true);
+});
+
 test('TRUST_PROXY accepts a hop count', () => {
   assert.equal(loadConfig({ ...VALID_ENV, TRUST_PROXY: '1' }).trustProxy, 1);
   assert.equal(loadConfig({ ...VALID_ENV, TRUST_PROXY: '' }).trustProxy, false);

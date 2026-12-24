@@ -93,3 +93,70 @@ Goal: a third deploy-time option, `AUTH_PROVIDER=saml`, for projects started fro
 - Logout ends the local session only and lands on `/signed-out`. SAML Single Logout is not built. The IdP session stays active.
 - The IdP signing certificate is pinned in `SAML_IDP_CERT`. It may hold several PEM blocks, so a new certificate can be added before the old one expires. Certificate expiry is an outage; put the date in the project's operations notes.
 - Not built: encrypted assertions, SP-signed metadata, multiple IdPs, IdP-initiated sign-in.
+
+## Phase 4 - PIN number (second factor for signing actions)
+
+Goal: after a user authenticates (any provider: local, Okta, SAML), they can be asked for a 5-digit PIN to confirm a sensitive action. Example: an electronic work order system where users log in with their password (or SSO) but sign each work order with their PIN. The PIN is stored on the `users` row, so it is independent of `AUTH_PROVIDER`. It does not replace authentication; `requireAuth` always runs first.
+
+Decisions (agreed):
+- Default PIN is `00000`, but it is never accepted for verification. A user on the default must change it first.
+- Verification is per action, every time. No "unlocked for N minutes" window and no caching of a successful entry.
+- A PIN locks after N consecutive failures. A locked or forgotten PIN is recovered by user self-service after re-authentication (no CLI path).
+
+### Configuration (`.env`, add to `.env.example`)
+- [x] `PIN_ENABLED=true|false` (default `false`, so existing installs do not change behaviour). Admin enables or disables the feature here.
+- [x] `PIN_EXPIRY_DAYS` (default `90`; `0` = never expires). Days after the last change before a change is forced.
+- [x] `PIN_MAX_ATTEMPTS` (default `5`). Consecutive failures before the PIN locks.
+- [x] `PIN_PEPPER`: server-side secret, required when `PIN_ENABLED=true` (see Storage).
+- [x] `PIN_DEFAULT` (default `00000`): must be exactly 5 digits.
+- [x] Startup validation (fail fast): when enabled, `PIN_PEPPER` present (minimum length), `PIN_DEFAULT` is 5 digits, `PIN_EXPIRY_DAYS` and `PIN_MAX_ATTEMPTS` are non-negative integers (attempts at least 1). Log a warning at startup when `PIN_ENABLED=false`.
+
+### Database (`schema.sql`; DB is rebuilt, no migration)
+- [x] `users`: `pin_hash` (nullable), `pin_changed_at` (nullable), `pin_failed_attempts` (default 0), `pin_locked_at` (nullable).
+- [x] Lazy provisioning: `pin_hash IS NULL` means "still on the default PIN". No hash of `00000` is stored, and enabling PINs later needs no backfill. Existing and new users are treated the same way.
+
+### Storage and rules
+- [x] Hash with bcrypt over `HMAC-SHA256(PIN_PEPPER, userId + ":" + pin)`. Reuses the existing bcrypt dependency. The pepper is needed because only 100,000 PINs exist: a leaked `pin_hash` column alone could be brute-forced in seconds without it. The pepper lives in `.env`, not in the database.
+- [x] Format: exactly 5 digits, string type end to end (never a JS number; leading zeros matter). Validated in `app/lib/validation.js`.
+- [x] On change, reject: the default, the current PIN, all-same digits (`11111`), and straight sequences (`12345`, `54321`). Confirmation field must match.
+- [x] Expired means `now - pin_changed_at > PIN_EXPIRY_DAYS`. A user on the default is treated as expired.
+
+### Module and flow
+- [x] `app/lib/pin.js` (one cohesive domain module, per the architect rule): `createPinService(config, { users })` returns `getStatus`, `verify`, `change`, `reset`. All SQL goes through `userRepository.js`. Routes are in `app/routes/pin.js`.
+- [x] `createRequirePin(pinService)` in `app/lib/auth/guards.js` returns the `requirePin` middleware, used after `requireAuth`. It checks `req.body.pin` on every request. Default or expired PIN: redirect to `/pin/change`. Locked: redirect to `/pin/reset`. Wrong PIN: 403. When `PIN_ENABLED=false` it passes through (see risks).
+- [x] `POST /pin/verify`, returning the standard JSON envelope. Consuming apps call `pinService.verify` directly or use the middleware. The result is never stored in the session. `POST /pin/demo-sign` and a form on the home page show `requirePin` in use; delete them in a real project.
+- [x] Routes and views: change PIN (current + new + confirm), forgot/locked PIN reset. Forms are GET/POST only, CSRF-protected. Input is `type="password"`, `inputmode="numeric"`, `autocomplete="off"`. No inline scripts.
+- [x] Failure handling: each wrong PIN increments `pin_failed_attempts` in the database (not in memory, so a restart does not clear it). At `PIN_MAX_ATTEMPTS` the PIN locks (`pin_locked_at`) and `verifyPin` refuses even the correct PIN until reset. A correct PIN zeroes the counter. Update the counter with a single atomic `UPDATE ... SET pin_failed_attempts = pin_failed_attempts + 1` so concurrent guesses cannot race past the limit.
+- [x] The existing in-memory rate limiter is also applied to PIN routes as a second layer.
+- [x] Self-service reset (built; not run against a real Okta or IdP) requires fresh re-authentication, then sets a new PIN without needing the old one, clearing the lock and the counter:
+  - Local: re-enter the account password.
+  - Okta: new authorization request with `prompt=login` and `max_age=0`.
+  - SAML: new AuthnRequest with `ForceAuthn=true`.
+- [x] Logging via `app/lib/logger.js`: verify success, failure, lock, change and reset, with user id. The PIN value is never logged and never put in a URL or query string.
+
+### Tests
+- [ ] Config validation (enabled/disabled, missing pepper, bad values). Format and weak-PIN rules. Default PIN refused for verification. Lazy provisioning (null hash). Expiry boundary. Lockout at exactly N failures, correct PIN refused while locked, counter reset on success. Concurrent failures do not exceed the limit. Change requires the correct current PIN. Reset requires fresh re-authentication for each provider (providers mocked). `requirePin` redirect and pass-through behaviour. CSRF rejection on PIN forms. Works under `AUTH_PROVIDER=local|okta|saml`.
+
+### Risks and limits
+- Entropy is low by design: 100,000 values. Security rests on the lockout and the pepper, not on the PIN itself. A 5-digit PIN is a convenience confirmation, not strong authentication.
+- A locked PIN with no CLI path means recovery depends on re-authentication working. If the IdP is down or misconfigured, locked users cannot sign. Add `scripts/reset-pin.js` later if this becomes an operations issue.
+- Setting the first PIN (leaving the default) is protected only by the authenticated session. A hijacked session can set the PIN and sign as that user. Idle session timeout (not built) is the mitigation.
+- `PIN_ENABLED=false` makes `requirePin` pass through, so a consuming app that depends on it silently loses its signature check. Consuming apps must treat `PIN_ENABLED=false` as a deliberate deployment choice.
+- Rotating `PIN_PEPPER` invalidates every stored PIN. It is not supported without resetting all PINs.
+- The PIN confirms identity at the moment of signing. It does not make a regulated electronic signature by itself. Signature records (who, what, when, meaning) are the consuming app's job, and FDA 21 CFR Part 11 style requirements, if they apply, need a separate review.
+
+### Out of scope
+- PIN history (reuse of older PINs), admin UI, CLI reset, per-role PIN policy, idle session timeout, signature record storage.
+
+### Implementation notes
+- Expiry is computed in SQL (`pin_changed_at < NOW() - INTERVAL n DAY`), so Node and database time zones cannot disagree.
+- Attempts are reserved before the PIN is compared (one atomic `UPDATE ... WHERE pin_failed_attempts < max`), and a correct PIN gives the attempt back. The lock is set only after a wrong PIN, so a correct fifth entry is not punished. Entering the current PIN on the change form uses the same counter, so it is not a way around the lockout.
+- A reset requires proof that the sign-in belongs to the same account: the provider callback compares the account to the session user, and stores `req.session.reauthAt`. The proof is single use and valid for 5 minutes. The new PIN is validated before the proof is used up.
+- Okta: the request adds `prompt=login` and `max_age=0`, and the ID token's `auth_time` must be within 120 seconds (`openid-client` `maxAge`).
+- SAML: `node-saml` sets `ForceAuthn` per instance, so `samlClient.js` keeps a second instance with `forceAuthn: true`. Both share one `InMemoryCacheProvider` for request IDs. The assertion's `AuthnInstant` is not checked; an IdP that ignores `ForceAuthn` would not force a new login.
+- `PIN_DEFAULT` is configurable but must be 5 digits. It is only ever the refused starting value.
+
+### Test status
+- Unit tests (`tests/pin.test.js`, `tests/pinRoutes.test.js`, PIN cases in `config`, `validation`, `oktaProvider` and `samlProvider` tests) pass. They use fakes: no database, bcrypt or Express app.
+- `tests/pinAuth.test.js` needs `TEST_DB_*` and `npm install`. It has not been run, so the SQL, the EJS views and the end-to-end flow are unverified. Run `npm test` first.
+- Not verified: the `@node-saml/node-saml` second-instance and shared-cache approach, and the Okta `max_age`/`auth_time` check, against real services.

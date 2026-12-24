@@ -6,6 +6,8 @@ const USERNAME_MAX_LENGTH = 30;
 const PASSWORD_MIN_LENGTH = 8;
 // bcrypt silently ignores everything past 72 bytes, so longer input is rejected.
 const PASSWORD_MAX_BYTES = 72;
+const PIN_LENGTH = 5;
+const PIN_PATTERN = /^\d{5}$/;
 
 function isString(value) {
   return typeof value === 'string';
@@ -30,6 +32,33 @@ function validatePassword(value) {
   if (Buffer.byteLength(value, 'utf8') > PASSWORD_MAX_BYTES) {
     return `Password must be at most ${PASSWORD_MAX_BYTES} bytes.`;
   }
+  return null;
+}
+
+/** A PIN is exactly 5 digits and is always handled as a string (leading zeros matter). */
+function isPinFormat(value) {
+  return isString(value) && PIN_PATTERN.test(value);
+}
+
+function validatePinFormat(value, label = 'PIN') {
+  if (!isString(value) || value === '') return `${label} is required.`;
+  if (!PIN_PATTERN.test(value)) return `${label} must be exactly ${PIN_LENGTH} digits.`;
+  return null;
+}
+
+/** Digits that all repeat (11111) or run in a straight line (12345, 54321). */
+function isTrivialPin(pin) {
+  const digits = [...pin].map(Number);
+  const steps = digits.slice(1).map((digit, index) => digit - digits[index]);
+  return steps.every((step) => step === 0) || steps.every((step) => step === 1) || steps.every((step) => step === -1);
+}
+
+/** Rules for a PIN being chosen (not for one being entered): format, not the default, not trivial. */
+function validateNewPin(value, { defaultPin }) {
+  const formatError = validatePinFormat(value, 'New PIN');
+  if (formatError) return formatError;
+  if (value === defaultPin) return 'New PIN must not be the default PIN.';
+  if (isTrivialPin(value)) return 'New PIN is too easy to guess (repeated or sequential digits).';
   return null;
 }
 
@@ -81,6 +110,11 @@ module.exports = {
   validatePassword,
   validateRegistration,
   validateLogin,
+  isPinFormat,
+  validatePinFormat,
+  validateNewPin,
   PASSWORD_MIN_LENGTH,
   PASSWORD_MAX_BYTES,
+  PIN_LENGTH,
+  PIN_PATTERN,
 };

@@ -20,7 +20,7 @@ function firstValue(value) {
  *   - the audience must be SAML_ISSUER; conditions (NotBefore/NotOnOrAfter) are checked
  *
  * Contract used by samlProvider:
- *   createAuthorizationUrl(relayState)   -> Promise<string>
+ *   createAuthorizationUrl(relayState, { forceAuthn }) -> Promise<string>
  *   validateResponse({ SAMLResponse, RelayState }) -> Promise<{ nameId, attributes }>
  *     (rejects when any check fails; attributes maps name -> first string value)
  *   generateMetadata()                   -> string (SP metadata XML)
@@ -33,8 +33,8 @@ function createSamlClient(samlConfig) {
   function getSaml() {
     if (!samlPromise) {
       samlPromise = Promise.resolve().then(() => {
-        const { SAML } = require('@node-saml/node-saml');
-        return new SAML({
+        const { SAML, InMemoryCacheProvider } = require('@node-saml/node-saml');
+        const options = {
           callbackUrl: samlConfig.callbackUrl,
           entryPoint: samlConfig.entryPoint,
           issuer: samlConfig.issuer,
@@ -49,7 +49,16 @@ function createSamlClient(samlConfig) {
           signatureAlgorithm: 'sha256',
           digestAlgorithm: 'sha256',
           privateKey: samlConfig.spPrivateKey || undefined,
-        });
+        };
+
+        // ForceAuthn is an instance-wide setting in node-saml, so re-authentication
+        // requests use a second instance. Both share one request-ID cache so either
+        // instance can validate the response to a request the other issued.
+        const cacheProvider = new InMemoryCacheProvider({ keyExpirationPeriodMs: REQUEST_ID_LIFETIME_MS });
+        return {
+          standard: new SAML({ ...options, cacheProvider }),
+          forceAuthn: new SAML({ ...options, cacheProvider, forceAuthn: true }),
+        };
       });
       samlPromise.catch(() => {
         samlPromise = null;
@@ -59,13 +68,14 @@ function createSamlClient(samlConfig) {
   }
 
   return {
-    async createAuthorizationUrl(relayState) {
-      const saml = await getSaml();
+    async createAuthorizationUrl(relayState, { forceAuthn = false } = {}) {
+      const instances = await getSaml();
+      const saml = forceAuthn ? instances.forceAuthn : instances.standard;
       return saml.getAuthorizeUrlAsync(relayState, undefined, {});
     },
 
     async validateResponse({ SAMLResponse, RelayState }) {
-      const saml = await getSaml();
+      const { standard: saml } = await getSaml();
       const { profile } = await saml.validatePostResponseAsync({ SAMLResponse, RelayState });
       if (!profile) throw new Error('SAML response has no profile');
 
@@ -78,7 +88,7 @@ function createSamlClient(samlConfig) {
     },
 
     async generateMetadata() {
-      const saml = await getSaml();
+      const { standard: saml } = await getSaml();
       return saml.generateServiceProviderMetadata(null, null);
     },
   };

@@ -2,5 +2,31 @@
 <main class="container py-5">
   <h1 class="h3">Welcome, <%= currentUser.username %></h1>
   <p class="text-body-secondary">This is the protected example page. Only signed-in users can see it.</p>
+
+  <% if (pinStatus) { %>
+    <% if (pinStatus === 'default' || pinStatus === 'expired') { %>
+      <div class="alert alert-warning" role="alert">
+        <%= pinStatus === 'default' ? 'You are still using the default PIN.' : 'Your PIN has expired.' %>
+        <a href="/pin/change" class="alert-link">Change your PIN</a> before you sign anything.
+      </div>
+    <% } else if (pinStatus === 'locked') { %>
+      <div class="alert alert-danger" role="alert">
+        Your PIN is locked. <a href="/pin/reset" class="alert-link">Reset your PIN</a>.
+      </div>
+    <% } else { %>
+      <p><a href="/pin/change">Change PIN</a></p>
+
+      <h2 class="h5 mt-4">Sign an action (demo)</h2>
+      <form method="post" action="/pin/demo-sign" class="row g-2 align-items-end" novalidate>
+        <input type="hidden" name="_csrf" value="<%= csrfToken() %>">
+        <div class="col-auto">
+          <label for="pin" class="form-label">PIN</label>
+          <input type="password" class="form-control" id="pin" name="pin"
+                 inputmode="numeric" pattern="[0-9]{5}" maxlength="5" autocomplete="off" required>
+        </div>
+        <div class="col-auto"><button type="submit" class="btn btn-primary">Sign</button></div>
+      </form>
+    <% } %>
+  <% } %>
 </main>
 <%- include('partials/footer') %>

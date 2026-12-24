@@ -33,7 +33,8 @@ function createOidcClient(oktaConfig) {
   }
 
   return {
-    async createAuthorizationRequest() {
+    // forceLogin: ask Okta to show a fresh login even if a session exists (re-authentication).
+    async createAuthorizationRequest({ forceLogin = false } = {}) {
       const client = await import('openid-client');
       const configuration = await getConfiguration(client);
 
@@ -49,12 +50,14 @@ function createOidcClient(oktaConfig) {
         code_challenge_method: 'S256',
         state,
         nonce,
+        ...(forceLogin ? { prompt: 'login', max_age: '0' } : {}),
       });
 
       return { url: url.href, state, nonce, codeVerifier };
     },
 
-    async completeAuthorization(callbackUrl, { state, nonce, codeVerifier }) {
+    // maxAgeSeconds (re-authentication only): the ID token must carry a recent auth_time.
+    async completeAuthorization(callbackUrl, { state, nonce, codeVerifier, maxAgeSeconds }) {
       const client = await import('openid-client');
       const configuration = await getConfiguration(client);
 
@@ -63,6 +66,7 @@ function createOidcClient(oktaConfig) {
         expectedState: state,
         expectedNonce: nonce,
         idTokenExpected: true,
+        ...(maxAgeSeconds === undefined ? {} : { maxAge: maxAgeSeconds }),
       });
 
       return tokens.claims();

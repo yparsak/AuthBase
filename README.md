@@ -17,6 +17,7 @@ Built with Node.js, Express, EJS and Bootstrap, with MariaDB for users and sessi
 - Database-backed sessions, with the session id regenerated at login and destroyed at logout
 - CSRF protection, rate limiting on login and registration, security headers, strict input validation
 - One `authProvider` interface, so pages only use `requireAuth` and `req.session.user`, whichever provider is active
+- An optional 5-digit PIN (`PIN_ENABLED=true`, off by default) that users enter after signing in to confirm a sensitive action, such as signing a work order. It works with every provider. Routes use `requirePin`, or call `pinService.verify`, and the PIN is checked on every action
 - Command-line tools to rebuild the database and reset a user's password
 - Automated tests (`node:test` and `supertest`)
 

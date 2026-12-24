@@ -12,7 +12,9 @@ const { createCsrfProtection } = require('./lib/csrf');
 const { MariaDbSessionStore } = require('./lib/sessionStore');
 const { createUserRepository } = require('./lib/userRepository');
 const { createAuthProvider } = require('./lib/auth');
+const { createPinService } = require('./lib/pin');
 const { createIndexRouter } = require('./routes');
+const { createPinRouter } = require('./routes/pin');
 
 const BOOTSTRAP_DIST = path.join(__dirname, '..', 'node_modules', 'bootstrap', 'dist');
 
@@ -61,7 +63,8 @@ function errorHandler(error, req, res, next) {
  * Builds the Express app. Dependencies are passed in (not imported) so tests
  * can supply their own config and database.
  */
-function createApp(config, { db, authDependencies = {} }) {
+function createApp(config, { db, authDependencies = {}, pinHasher } = {}) {
+  const users = createUserRepository(db);
   const app = express();
 
   app.disable('x-powered-by');
@@ -79,10 +82,7 @@ function createApp(config, { db, authDependencies = {} }) {
 
   // Created before the body parser and CSRF middleware: a provider may declare
   // POST endpoints that another site submits to (the SAML ACS).
-  const authProvider = createAuthProvider(config, {
-    users: createUserRepository(db),
-    ...authDependencies,
-  });
+  const authProvider = createAuthProvider(config, { users, ...authDependencies });
   const externalPostPaths = new Set(authProvider.externalPostPaths || []);
 
   const formParser = express.urlencoded({ extended: false, limit: '10kb' });
@@ -117,11 +117,16 @@ function createApp(config, { db, authDependencies = {} }) {
   });
   app.use(createCsrfProtection({ exemptPostPaths: [...externalPostPaths] }));
 
-  app.use(createIndexRouter());
+  // PINs are off unless PIN_ENABLED=true: no service, no routes.
+  const pinService = config.pin.enabled ? createPinService(config, { users, hasher: pinHasher }) : null;
+
+  app.use(createIndexRouter({ pinService }));
 
   const authRouter = express.Router();
   authProvider.registerRoutes(authRouter);
   app.use(authRouter);
+
+  if (pinService) app.use(createPinRouter(config, { pinService, authProvider }));
 
   app.use(notFound);
   app.use(errorHandler);
@@ -132,6 +137,10 @@ function createApp(config, { db, authDependencies = {} }) {
 async function start() {
   dotenv.config({ path: path.join(__dirname, '..', '.env') });
   const config = loadConfig(process.env);
+
+  if (!config.pin.enabled) {
+    logger.warn('PINs are disabled (PIN_ENABLED=false): requirePin lets every request through');
+  }
 
   const db = createDb(config.db);
   const { app, close } = createApp(config, { db });

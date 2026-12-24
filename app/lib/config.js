@@ -1,5 +1,7 @@
 'use strict';
 
+const { PIN_PATTERN } = require('./validation');
+
 const AUTH_PROVIDERS = ['local', 'okta', 'saml'];
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1']);
 const MIN_SESSION_SECRET_LENGTH = 32;
@@ -120,6 +122,32 @@ function readSamlConfig(env, errors) {
   };
 }
 
+const MIN_PIN_PEPPER_LENGTH = 32;
+
+/**
+ * PIN settings are required, and only read, when PIN_ENABLED=true. A disabled
+ * feature is just `{ enabled: false }` so nothing can accidentally use a PIN setting.
+ */
+function readPinConfig(env, errors) {
+  const defaultPin = readString(env, 'PIN_DEFAULT', { defaultValue: '00000' }, errors);
+  if (defaultPin !== undefined && !PIN_PATTERN.test(defaultPin)) {
+    errors.push('PIN_DEFAULT must be exactly 5 digits');
+  }
+
+  const pepper = readString(env, 'PIN_PEPPER', {}, errors);
+  if (pepper !== undefined && pepper.length < MIN_PIN_PEPPER_LENGTH) {
+    errors.push(`PIN_PEPPER must be at least ${MIN_PIN_PEPPER_LENGTH} characters`);
+  }
+
+  return {
+    enabled: true,
+    defaultPin,
+    pepper,
+    expiryDays: readInteger(env, 'PIN_EXPIRY_DAYS', { defaultValue: 90, min: 0, max: 3650 }, errors),
+    maxAttempts: readInteger(env, 'PIN_MAX_ATTEMPTS', { defaultValue: 5, min: 1, max: 100 }, errors),
+  };
+}
+
 /**
  * Builds a validated, frozen config object from an environment map.
  * Throws one error listing every problem so a bad .env is fixed in one pass.
@@ -140,6 +168,8 @@ function loadConfig(env = process.env) {
     errors.push(`SESSION_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} characters`);
   }
 
+  const pinEnabled = readBoolean(env, 'PIN_ENABLED', false, errors);
+
   const config = {
     nodeEnv,
     isProduction,
@@ -148,6 +178,7 @@ function loadConfig(env = process.env) {
     authProvider,
     okta: authProvider === 'okta' ? readOktaConfig(env, errors) : null,
     saml: authProvider === 'saml' ? readSamlConfig(env, errors) : null,
+    pin: pinEnabled ? readPinConfig(env, errors) : { enabled: false },
     bcryptRounds: readInteger(env, 'BCRYPT_ROUNDS', { defaultValue: 12, min: 4, max: 31 }, errors),
     db: {
       host: readString(env, 'DB_HOST', {}, errors),

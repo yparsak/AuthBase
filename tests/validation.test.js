@@ -83,3 +83,27 @@ test('login: requires both fields, only checks shape', () => {
   assert.equal(validateLogin({ username: 'alice', password: 'a'.repeat(PASSWORD_MAX_BYTES + 1) }).isValid, false);
   assert.equal(validateLogin(undefined).isValid, false);
 });
+
+const { isPinFormat, validatePinFormat, validateNewPin } = require('../app/lib/validation');
+
+test('pin: format is exactly 5 digits, as a string', () => {
+  assert.equal(isPinFormat('00000'), true);
+  assert.equal(isPinFormat('01234'), true);
+  for (const bad of ['1234', '123456', 'abcde', '12 45', ' 1234', '1234\n', 12345, null, undefined, '']) {
+    assert.equal(isPinFormat(bad), false, String(bad));
+  }
+  assert.equal(validatePinFormat('12345'), null);
+  assert.match(validatePinFormat('1234'), /exactly 5 digits/);
+  assert.match(validatePinFormat(''), /required/);
+});
+
+test('pin: a new PIN may not be the default, repeated digits, or a straight run', () => {
+  const rules = { defaultPin: '24680' };
+  assert.equal(validateNewPin('13579', rules), null);
+  assert.equal(validateNewPin('10293', rules), null);
+  assert.equal(validateNewPin('12354', rules), null);
+  for (const weak of ['24680', '00000', '99999', '12345', '23456', '56789', '54321', '98765', '43210']) {
+    assert.ok(validateNewPin(weak, rules), weak);
+  }
+  assert.match(validateNewPin('1234', rules), /exactly 5 digits/);
+});
